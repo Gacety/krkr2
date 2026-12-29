@@ -1,0 +1,84 @@
+name: Embed macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - galety-embed
+
+permissions:
+  contents: read
+
+jobs:
+  embed-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        uses: ./.github/actions/setup-toolchain
+        with:
+          install_mono: ${{ secrets.NUGET_API_KEY != '' }}
+      - name: Prepare vcpkg
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          vcpkg_root: ${{ github.workspace }}/out/vcpkg-tool
+          triplet: arm64-osx
+          nuget_api_key: ${{ secrets.NUGET_API_KEY }}
+          nuget_mode: ${{ vars.VCPKG_NUGET_MODE }}
+      - name: Configure and build libkrkr2_embed
+        run: |
+          cmake --preset macos-release \
+            -DBUILD_TOOLS=OFF \
+            -DENABLE_TESTS=OFF \
+            -DKRKR2_BUILD_APP=OFF \
+            -DKRKR2_BUILD_EMBED=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=arm64-osx \
+            -DVCPKG_INSTALLED_DIR="$PWD/out/native-sdk" \
+            -DVCPKG_OVERLAY_TRIPLETS="$PWD/out/triplets" \
+            -DVCPKG_INSTALL_OPTIONS=--clean-after-build
+          cmake --build --preset macos-release --target krkr2_embed --parallel 2
+      - name: Verify dylib dependencies and exported ABI symbols
+        run: |
+          set -euo pipefail
+          DYLIB="out/macos/release/bin/krkr2_embed/libkrkr2_embed.dylib"
+          test -f "$DYLIB"
+
+          echo "=== otool -L ==="
+          otool -L "$DYLIB"
+          bad_deps=$(otool -L "$DYLIB" | tail -n +2 | awk '{print $1}' | grep -vE '^(@rpath/libkrkr2_embed\.dylib|/usr/lib/|/System/Library/Frameworks/)' || true)
+          if [[ -n "$bad_deps" ]]; then
+            echo "::error::Unexpected non-system dynamic dependencies:"
+            echo "$bad_deps"
+            exit 1
+          fi
+
+          echo "=== exported embed symbols ==="
+          SYMS=$(nm -gU "$DYLIB")
+          for sym in \
+            _krkr2_embed_abi_version \
+            _krkr2_embed_create \
+            _krkr2_embed_step \
+            _krkr2_embed_send_input \
+            _krkr2_embed_set_paused \
+            _krkr2_embed_request_close \
+            _krkr2_embed_take_frame \
+            _krkr2_embed_destroy; do
+            echo "$SYMS" | grep -q " ${sym}$" || {
+              echo "::error::Missing exported symbol: ${sym}"
+              exit 1
+            }
+          done
+      - name: Package embed artifact
+        run: |
+          set -euo pipefail
+          mkdir -p out/embed-package
+          cp out/macos/release/bin/krkr2_embed/libkrkr2_embed.dylib out/embed-package/
+          cp cpp/core/host/embed/krkr2_embed.h out/embed-package/
+          cp LICENSE out/embed-package/
+          ls -la out/embed-package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-embed-arm64
+          path: out/embed-package/**
+          if-no-files-found: error

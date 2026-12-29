@@ -1,10 +1,23 @@
 #include "tjsCommHead.h"
 #include "SdlHost.h"
 #include "HeadlessHost.h"
+#include "embed/EmbedHost.h"
 #include "Platform.h"
 #include "TVPLog.h"
 #include <SDL3/SDL.h>
 #include <filesystem>
+
+namespace krkr::embed {
+    namespace {
+        WindowFactory gWindowFactory = nullptr;
+    }
+
+    void SetWindowFactory(WindowFactory factory) { gWindowFactory = factory; }
+    bool Active() { return gWindowFactory != nullptr; }
+    iWindowLayer *CreateGameWindow(tTJSNI_Window *owner) {
+        return gWindowFactory ? gWindowFactory(owner) : nullptr;
+    }
+} // namespace krkr::embed
 
 void TVPOpenPatchLibUrl() {
     if(!SDL_OpenURL("https://zeas2.github.io/Kirikiroid2_patch/patch"))
@@ -12,6 +25,8 @@ void TVPOpenPatchLibUrl() {
 }
 
 iWindowLayer *TVPCreateAndAddWindow(tTJSNI_Window *owner) {
+    if(krkr::embed::Active())
+        return krkr::embed::CreateGameWindow(owner);
     if(krkr::headless::Active())
         return krkr::headless::CreateGameWindow(owner);
     return krkr::sdl::CreateGameWindow(owner);
@@ -30,7 +45,7 @@ namespace krkr::video {
     CreateWindowPresentation(iWindowLayer &window, FrameCallback callback) {
         // The headless host has no window surface. Callers already treat a null
         // presentation as "no picture", so movie audio and timing still run.
-        if(krkr::headless::Active())
+        if(krkr::embed::Active() || krkr::headless::Active())
             return nullptr;
         return sdl::CreateVideoPresentation(window, std::move(callback));
     }
@@ -38,7 +53,7 @@ namespace krkr::video {
 
 int TVPDrawSceneOnce(int interval) {
     // A nested modal pump has nothing to pace without a display.
-    if(krkr::headless::Active()) {
+    if(krkr::embed::Active() || krkr::headless::Active()) {
         (void)interval;
         return 0;
     }
@@ -46,7 +61,7 @@ int TVPDrawSceneOnce(int interval) {
 }
 void TVPCaptureHostFrame(const std::string &path,
                          std::function<void(bool)> completion) {
-    if(krkr::headless::Active()) {
+    if(krkr::embed::Active() || krkr::headless::Active()) {
         (void)path;
         completion(false);
         return;

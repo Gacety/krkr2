@@ -33,6 +33,7 @@ if(KRKR2_ENABLE_UI_TEST_DRIVER AND ANDROID)
 endif()
 
 option(KRKR2_BUILD_APP "Build the game runtime and bundled plugins" ON)
+option(KRKR2_BUILD_EMBED "Build libkrkr2_embed shared library for in-process hosting" OFF)
 # Both script backends are linked into one binary; the process picks one at
 # runtime with --script-backend=ciallang. This switch only decides whether the
 # Ciallang backend exists in the build at all.
@@ -87,19 +88,19 @@ endif()
 
 # Full engine tests also compile the native host, even without an application.
 set(KRKR2_ENABLE_SDL3_HOST OFF CACHE INTERNAL "Native host required by this configuration" FORCE)
-if(KRKR2_BUILD_APP OR (ENABLE_TESTS AND KRKR2_TEST_SCOPE STREQUAL "full"))
+if(KRKR2_BUILD_APP OR KRKR2_BUILD_EMBED OR (ENABLE_TESTS AND KRKR2_TEST_SCOPE STREQUAL "full"))
     set(KRKR2_ENABLE_SDL3_HOST ON CACHE INTERNAL "Native host required by this configuration" FORCE)
 endif()
 # vcpkg installs dependencies during project(), before targets are configured.
 set(VCPKG_MANIFEST_NO_DEFAULT_FEATURES ON)
-if(KRKR2_BUILD_APP OR BUILD_TOOLS OR (ENABLE_TESTS AND NOT KRKR2_TEST_SCOPE MATCHES "^(imageops|launch|platform|config)$"))
+if(KRKR2_BUILD_APP OR KRKR2_BUILD_EMBED OR BUILD_TOOLS OR (ENABLE_TESTS AND NOT KRKR2_TEST_SCOPE MATCHES "^(imageops|launch|platform|config)$"))
     list(APPEND VCPKG_MANIFEST_FEATURES foundation)
 endif()
-if(KRKR2_BUILD_APP OR BUILD_TOOLS OR
+if(KRKR2_BUILD_APP OR KRKR2_BUILD_EMBED OR BUILD_TOOLS OR
    (ENABLE_TESTS AND KRKR2_TEST_SCOPE MATCHES "^(full|launch|platform)$"))
     list(APPEND VCPKG_MANIFEST_FEATURES cli)
 endif()
-if(KRKR2_BUILD_APP OR (ENABLE_TESTS AND KRKR2_TEST_SCOPE STREQUAL "full"))
+if(KRKR2_BUILD_APP OR KRKR2_BUILD_EMBED OR (ENABLE_TESTS AND KRKR2_TEST_SCOPE STREQUAL "full"))
     list(APPEND VCPKG_MANIFEST_FEATURES engine)
     if(KRKR2_ENABLE_PSD)
         list(APPEND VCPKG_MANIFEST_FEATURES psd)
@@ -209,7 +210,7 @@ if(MSVC)
 endif()
 
 # A tools-only configuration never enters the engine dependency graph.
-if(NOT KRKR2_BUILD_APP AND (NOT ENABLE_TESTS OR NOT KRKR2_TEST_SCOPE STREQUAL "full"))
+if(NOT KRKR2_BUILD_APP AND NOT KRKR2_BUILD_EMBED AND (NOT ENABLE_TESTS OR NOT KRKR2_TEST_SCOPE STREQUAL "full"))
     if((NOT BUILD_TOOLS AND NOT ENABLE_TESTS) OR ANDROID OR IOS)
         message(FATAL_ERROR "No supported build targets selected")
     endif()
@@ -311,6 +312,51 @@ if(KRKR2_BUILD_APP)
         add_subdirectory(platforms/android/cpp)
     endif()
 endif() # KRKR2_BUILD_APP
+
+if(KRKR2_BUILD_EMBED)
+    if(ANDROID)
+        message(FATAL_ERROR "KRKR2_BUILD_EMBED is desktop-only")
+    endif()
+    # KrKr2Modules.cmake defines KRKR2_CORE_API_INCLUDE_DIRS and
+    # KRKR2_CORE_HOST_INCLUDE_DIRS in the caller's directory scope.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/KrKr2Modules.cmake)
+    find_package(SDL3 3.4 CONFIG REQUIRED)
+    add_library(krkr2_embed SHARED
+        ${KRKR2CORE_PATH}/host/embed/Krkr2Embed.cpp
+    )
+    krkr2_target_include_base_headers(krkr2_embed)
+    krkr2_target_include_environ_headers(krkr2_embed)
+    target_include_directories(krkr2_embed
+        PUBLIC
+            ${KRKR2CORE_PATH}/host/embed
+    )
+    target_compile_definitions(krkr2_embed PRIVATE
+        KRKR2_EMBED_BUILDING=1
+        $<$<BOOL:${KRKR2_ENABLE_SDL3_HOST}>:KRKR2_ENABLE_SDL3_HOST=1>
+    )
+    target_link_libraries(krkr2_embed
+        PRIVATE
+            krkr2plugin
+            krkr2core
+            core_input
+            core_settings
+            core_host_services
+            core_launch
+            SDL3::SDL3
+    )
+    set_target_properties(krkr2_embed PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/krkr2_embed"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/krkr2_embed"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/krkr2_embed"
+    )
+    if(MACOS)
+        set_target_properties(krkr2_embed PROPERTIES
+            INSTALL_NAME_DIR "@rpath"
+            BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "@loader_path"
+        )
+    endif()
+endif() # KRKR2_BUILD_EMBED
 
 if(ENABLE_TESTS AND NOT (IOS OR ANDROID))
     enable_testing()
