@@ -27,6 +27,7 @@
 #include "LaunchTarget.h"
 #include "LocalHostServices.h"
 #include "MsgI18n.h"
+#include "MsgIntf.h"
 #include "Platform.h"
 #include "RenderHost.h"
 #include "StorageIntf.h"
