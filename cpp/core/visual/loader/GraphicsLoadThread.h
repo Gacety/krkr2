@@ -76,4 +76,7 @@ public:
                  const std::shared_ptr<krkr::preload::Batch> &batch);
     void LoadRequest(iTJSDispatch2 *owner, tTJSNI_Bitmap *bmp,
                      const ttstr &name);
+    [[nodiscard]] bool HasPendingWork() const {
+        return !pending.demand.empty() || !pending.preload.empty();
+    }
 };

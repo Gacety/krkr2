@@ -54,6 +54,7 @@ extern void GetMFVideoOverlayObject(tTJSNI_VideoOverlay *callbackwin,
 
 //---------------------------------------------------------------------------
 static std::vector<tTJSNI_VideoOverlay *> TVPVideoOverlayVector;
+static std::vector<tTJSNI_VideoOverlay *> TVPLiveVideoOverlays;
 //---------------------------------------------------------------------------
 static void TVPAddVideOverlay(tTJSNI_VideoOverlay *ovl) {
     TVPVideoOverlayVector.push_back(ovl);
@@ -116,10 +117,15 @@ tjs_error tTJSNI_VideoOverlay::Construct(tjs_int numparams, tTJSVariant **param,
     if(TJS_FAILED(hr))
         return hr;
 
+    TVPLiveVideoOverlays.push_back(this);
     return TJS_S_OK;
 }
 //---------------------------------------------------------------------------
 void tTJSNI_VideoOverlay::Invalidate() {
+    auto it = std::find(TVPLiveVideoOverlays.begin(),
+                        TVPLiveVideoOverlays.end(), this);
+    if(it != TVPLiveVideoOverlays.end())
+        TVPLiveVideoOverlays.erase(it);
     inherited::Invalidate();
 
     Close();
@@ -1180,5 +1186,14 @@ tTJSNativeInstance *tTJSNC_VideoOverlay::CreateNativeInstance() {
 //---------------------------------------------------------------------------
 tTJSNativeClass *TVPCreateNativeClass_VideoOverlay() {
     return new tTJSNC_VideoOverlay();
+}
+
+//---------------------------------------------------------------------------
+bool TVPHasActiveVideoOverlay() {
+    for(const auto *ovl : TVPLiveVideoOverlays) {
+        if(ovl && ovl->IsPlayingOrPreparing())
+            return true;
+    }
+    return false;
 }
 //---------------------------------------------------------------------------

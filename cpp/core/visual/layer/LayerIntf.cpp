@@ -7766,6 +7766,10 @@ tTVPBaseTexture *tTJSNI_BaseLayer::Complete() {
 //---------------------------------------------------------------------------
 // transition management
 //---------------------------------------------------------------------------
+static int TVPActiveTransitionCount = 0;
+
+bool TVPHasActiveTransition() { return TVPActiveTransitionCount > 0; }
+
 void tTJSNI_BaseLayer::StartTransition(const ttstr &name, bool withchildren,
                                        tTJSNI_BaseLayer *transsource,
                                        tTJSVariantClosure options) {
@@ -7925,7 +7929,10 @@ void tTJSNI_BaseLayer::StartTransition(const ttstr &name, bool withchildren,
         }
 
         // set flag
-        InTransition = true;
+        if(!InTransition) {
+            InTransition = true;
+            ++TVPActiveTransitionCount;
+        }
         TransCompEventPrevented = false;
 
         // update
@@ -7950,6 +7957,7 @@ void tTJSNI_BaseLayer::InternalStopTransition() {
     // stop transition
     if(InTransition) {
         InTransition = false;
+        --TVPActiveTransitionCount;
         TransCompEventPrevented = false;
 
         // unregister idle event handler

@@ -193,6 +193,9 @@ public:
     tjs_int GetOriginalHeight();
 
     bool GetVideoSize(tjs_int &w, tjs_int &h) const override;
+    [[nodiscard]] bool IsPlayingOrPreparing() const {
+        return VideoOverlay != nullptr && (Status == ssPlay || IsPrepare);
+    }
 
     void ResetOverlayParams();
     void SetRectOffset(tjs_int ofsx, tjs_int ofsy);

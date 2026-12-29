@@ -67,6 +67,15 @@ void TVPRemoveSoundBuffer(tTJSNI_SoundBuffer *buf) {
         delete TVPSoundBufferTimer;
     }
 }
+
+//---------------------------------------------------------------------------
+bool TVPHasFadingSoundBuffer() {
+    for(const auto *buf : TVPSoundBufferVector) {
+        if(buf && buf->IsFading())
+            return true;
+    }
+    return false;
+}
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------

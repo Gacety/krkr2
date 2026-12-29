@@ -14,6 +14,10 @@ namespace krkr::event {
         // Message zero matches every pending message for this owner.
         void Cancel(const void *owner, unsigned message = 0);
         void Dispatch();
+        [[nodiscard]] bool HasPending() const {
+            std::lock_guard<std::mutex> lock(mutex);
+            return !pending.empty();
+        }
 
     private:
         struct Message {
@@ -31,7 +35,7 @@ namespace krkr::event {
             Batch *previous = nullptr;
         };
 
-        std::mutex mutex;
+        mutable std::mutex mutex;
         std::list<Message> pending;
         Batch *active = nullptr;
     };

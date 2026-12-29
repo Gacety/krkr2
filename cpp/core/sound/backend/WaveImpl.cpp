@@ -1184,6 +1184,10 @@ public:
     void Start();
 
     void CheckBufferSleep();
+
+    [[nodiscard]] bool HasPendingLabelEvent() const {
+        return PendingLabelEventExists;
+    }
 } static *TVPWaveSoundBufferThread = nullptr;
 
 //---------------------------------------------------------------------------
@@ -1278,6 +1282,18 @@ void tTVPWaveSoundBufferThread::ReschedulePendingLabelEvent(tjs_int tick) {
 void TVPPollVirtualWaveBuffers() {
     if(TVPWaveSoundBufferThread)
         TVPWaveSoundBufferThread->PollBuffers(TVPGetRoughTickCount32());
+}
+
+bool TVPHasActiveWaveSoundCallbacks() {
+    tTJSCriticalSectionHolder holder(TVPWaveSoundBufferVectorCS);
+    if(TVPWaveSoundBufferThread &&
+       TVPWaveSoundBufferThread->HasPendingLabelEvent())
+        return true;
+    for(const auto *buf : TVPWaveSoundBufferVector) {
+        if(buf && buf->GetStatus() == ssPlay && !buf->GetLooping())
+            return true;
+    }
+    return false;
 }
 
 void tTVPWaveSoundBufferThread::PollBuffers(DWORD time) {

@@ -79,6 +79,11 @@ public:
     // timer thread never runs, and the host drives this once per frame.
     void PollVirtual();
 
+    // Returns milliseconds until the next enabled timer fires (rounded up),
+    // 0 if any timer is due or has pending events, or -1 if no enabled timer
+    // exists.
+    tjs_int64 NextVirtualDelayMs();
+
 public:
     static void Init();
 
@@ -399,9 +404,49 @@ void tTVPTimerThread::RegisterToPending(tTJSNI_Timer *item) {
 }
 
 //---------------------------------------------------------------------------
+tjs_int64 tTVPTimerThread::NextVirtualDelayMs() {
+    const tjs_uint64 curtick = TVPGetTickCount() << TVP_SUBMILLI_FRAC_BITS;
+    constexpr tjs_uint64 kFracMask =
+        (tjs_uint64(1) << TVP_SUBMILLI_FRAC_BITS) - 1;
+    tTJSCriticalSectionHolder holder(TVPTimerCS);
+    bool found = false;
+    tjs_uint64 best = 0;
+    for(tTJSNI_Timer *item : List) {
+        if(!item)
+            continue;
+        if(item->PendingCount > 0)
+            return 0;
+        if(!item->GetEnabled() || item->GetInterval() == 0)
+            continue;
+        const tjs_uint64 next_tick = item->GetNextTick();
+        if(next_tick < curtick)
+            return 0;
+        const tjs_uint64 diff = next_tick - curtick;
+        tjs_uint64 ms =
+            (diff >> TVP_SUBMILLI_FRAC_BITS) + ((diff & kFracMask) ? 1 : 0);
+        if(ms == 0)
+            ms = 1; // PollVirtual fires strictly when next_tick < curtick.
+        if(!found || ms < best) {
+            best = ms;
+            found = true;
+        }
+    }
+    if(!found)
+        return -1;
+    return static_cast<tjs_int64>(std::min<tjs_uint64>(best, 0x7fffffffULL));
+}
+
+//---------------------------------------------------------------------------
 void TVPAdvanceVirtualTimers() {
     if(TVPTimerThread)
         TVPTimerThread->PollVirtual();
+}
+
+//---------------------------------------------------------------------------
+tjs_int64 TVPGetNextVirtualTimerDelayMs() {
+    if(!TVPTimerThread)
+        return -1;
+    return TVPTimerThread->NextVirtualDelayMs();
 }
 //---------------------------------------------------------------------------
 

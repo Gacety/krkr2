@@ -89,6 +89,8 @@ public:
     void Fade(tjs_int to, tjs_int time, tjs_int blanktime);
 
     void StopFade(bool async, bool settargetvol);
+
+    [[nodiscard]] bool IsFading() const { return InFading; }
 };
 
 //---------------------------------------------------------------------------

@@ -930,6 +930,25 @@ void TVPRemoveContinuousHandler(tTJSVariantClosure clo) {
         i->Object = i->ObjThis = nullptr;
     }
 }
+
+//---------------------------------------------------------------------------
+bool TVPHasPendingEvents() {
+    return !TVPEventQueue.empty() || !TVPInputEventQueue.empty() ||
+        !TVPWinUpdateEventQueue.empty();
+}
+
+//---------------------------------------------------------------------------
+bool TVPHasContinuousEventHandlers() {
+    for(const auto *cb : TVPContinuousEventVector) {
+        if(cb != nullptr)
+            return true;
+    }
+    for(const auto &clo : TVPContinuousHandlerVector) {
+        if(clo.Object != nullptr)
+            return true;
+    }
+    return false;
+}
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------

@@ -18,6 +18,7 @@
 #include "Application.h"
 #include "ApplicationSpecialPath.h"
 #include "EventIntf.h"
+#include "GraphicsLoadThread.h"
 #include "HostDecls.h"
 #include "HostFrame.h"
 #include "HostLifecycle.h"
@@ -26,6 +27,7 @@
 #include "InputState.h"
 #include "LaunchTarget.h"
 #include "LocalHostServices.h"
+#include "MainThreadMessageQueue.h"
 #include "MsgI18n.h"
 #include "MsgIntf.h"
 #include "Platform.h"
@@ -48,8 +50,13 @@
 #include "SdlGpu.h"
 #endif
 
+extern bool TVPHasActiveTransition();
+extern bool TVPHasActiveVideoOverlay();
+extern bool TVPHasFadingSoundBuffer();
+extern bool TVPHasActiveWaveSoundCallbacks();
+
 namespace {
-    constexpr std::uint64_t kMaxStepDeltaMs = 250u;
+    constexpr std::uint64_t kMaxNullAudioStepMs = 250u;
     constexpr std::int64_t kActiveWakeupMs = 16;
 
     void WriteError(char *errBuf, size_t errCap, const char *message) {
@@ -146,7 +153,12 @@ namespace {
         [[nodiscard]] bool Live() const { return native != nullptr; }
 
         [[nodiscard]] bool HasPixels() const {
-            return frameWidth > 0 && frameHeight > 0 && !rgba.empty();
+            return frameWidth > 0 && frameHeight > 0 &&
+                (directFramePtr != nullptr || !rgba.empty());
+        }
+
+        [[nodiscard]] const uint8_t *FrameData() const {
+            return directFramePtr ? directFramePtr : rgba.data();
         }
 
         // Downloads a newly submitted GPU snapshot (if any) into the owned
@@ -155,15 +167,33 @@ namespace {
         bool MaterializeFrame() {
 #if KRKR2_ENABLE_SDL3_HOST
             if(pendingFrame) {
+                directFramePtr = nullptr;
                 if(!snapshot)
                     throw std::runtime_error(
                         "Embed frame snapshot is missing");
                 if(!snapshot->DownloadFrame())
                     throw std::runtime_error("Embed frame download failed");
-                const bool saved =
-                    SavePixels(snapshot->GetPresentationFrame());
+                const auto presentation = snapshot->GetPresentationFrame();
+                const auto *img =
+                    std::get_if<krkr::render::RGBAFrame>(&presentation);
+                if(!img)
+                    throw std::runtime_error(
+                        "Embed host requires a software RGBA frame");
                 pendingFrame = false;
-                if(saved) {
+                if(!img->width || !img->height)
+                    return false;
+                const std::size_t rowBytes = std::size_t(img->width) * 4u;
+                if(!img->readRow && img->pixels &&
+                   img->pitch == static_cast<std::ptrdiff_t>(rowBytes)) {
+                    // Zero-copy fast path: snapshot is owned by EmbedWindow
+                    // and remains valid until the next engine call.
+                    directFramePtr = static_cast<const uint8_t *>(img->pixels);
+                    frameWidth = img->width;
+                    frameHeight = img->height;
+                    frameDirty = false;
+                    return true;
+                }
+                if(SavePixels(presentation)) {
                     frameDirty = false;
                     return true;
                 }
@@ -176,6 +206,7 @@ namespace {
         }
 
         bool SavePixels(const krkr::render::TextureFrame &presentation) {
+            directFramePtr = nullptr;
             const auto *img =
                 std::get_if<krkr::render::RGBAFrame>(&presentation);
             if(!img)
@@ -184,9 +215,17 @@ namespace {
             if(!img->width || !img->height)
                 return false;
             const std::size_t rowBytes = std::size_t(img->width) * 4u;
-            rgba.resize(rowBytes * img->height);
-            for(unsigned y = 0; y < img->height; ++y)
-                std::memcpy(rgba.data() + rowBytes * y, img->Row(y), rowBytes);
+            const std::size_t totalBytes = rowBytes * img->height;
+            if(rgba.size() != totalBytes)
+                rgba.resize(totalBytes);
+            if(!img->readRow && img->pixels &&
+               img->pitch == static_cast<std::ptrdiff_t>(rowBytes)) {
+                std::memcpy(rgba.data(), img->pixels, totalBytes);
+            } else {
+                for(unsigned y = 0; y < img->height; ++y)
+                    std::memcpy(rgba.data() + rowBytes * y, img->Row(y),
+                                rowBytes);
+            }
             frameWidth = img->width;
             frameHeight = img->height;
             return true;
@@ -276,6 +315,7 @@ namespace {
             if(auto *hybrid =
                    dynamic_cast<krkr::sdl::gpu::HybridTexture *>(source);
                hybrid && hybrid->SnapshotFrame(snapshot)) {
+                directFramePtr = nullptr;
                 pendingFrame = true;
                 ++frameSerial;
                 return;
@@ -291,6 +331,7 @@ namespace {
 
         void InvalidateClose() override {
             native = nullptr;
+            directFramePtr = nullptr;
             rgba.clear();
             frameWidth = 0;
             frameHeight = 0;
@@ -409,6 +450,7 @@ namespace {
         bool pendingFrame = false;
 #endif
         std::vector<uint8_t> rgba;
+        const uint8_t *directFramePtr = nullptr;
         uint32_t frameWidth = 0;
         uint32_t frameHeight = 0;
         uint64_t frameSerial = 0;
@@ -445,6 +487,23 @@ namespace {
             return true;
         }
         return false;
+    }
+
+    std::int64_t ComputeNextWakeupMs(const Krkr2EmbedSession *session) {
+        if(session->paused)
+            return -1;
+        if(TVPHasPendingEvents() ||
+           krkr::event::MainThreadMessages().HasPending())
+            return 0;
+        if(TVPProcessContinuousHandlerEventFlag ||
+           TVPHasContinuousEventHandlers() || TVPHasActiveTransition() ||
+           TVPHasActiveVideoOverlay() || TVPHasFadingSoundBuffer() ||
+           TVPHasActiveWaveSoundCallbacks())
+            return kActiveWakeupMs;
+        if(Application && Application->GetAsyncImageLoader() &&
+           Application->GetAsyncImageLoader()->HasPendingWork())
+            return kActiveWakeupMs;
+        return TVPGetNextVirtualTimerDelayMs();
     }
 
     void TeardownSession(Krkr2EmbedSession *session) {
@@ -632,14 +691,23 @@ KRKR2_EMBED_API int32_t krkr2_embed_step(
         const std::uint64_t rawDelta = (game_time_ms > session->lastGameTimeMs)
             ? (game_time_ms - session->lastGameTimeMs)
             : 0u;
-        const std::uint32_t deltaMs =
-            static_cast<std::uint32_t>(std::min(rawDelta, kMaxStepDeltaMs));
         session->lastGameTimeMs = game_time_ms;
 
-        if(deltaMs > 0) {
-            krkr::virtualclock::Advance(deltaMs);
-            if(session->muteAudio)
-                TVPAdvanceNullAudio(deltaMs);
+        if(rawDelta > 0) {
+            // Advance virtual clock to the exact host game_time_ms so timers
+            // never miss deadlines after long event-driven idle sleeps.
+            std::uint64_t remaining = rawDelta;
+            while(remaining > 0) {
+                const std::uint32_t stepMs = static_cast<std::uint32_t>(
+                    std::min<std::uint64_t>(remaining, 0x7fffffffu));
+                krkr::virtualclock::Advance(stepMs);
+                remaining -= stepMs;
+            }
+            if(session->muteAudio) {
+                const std::uint32_t audioMs = static_cast<std::uint32_t>(
+                    std::min(rawDelta, kMaxNullAudioStepMs));
+                TVPAdvanceNullAudio(audioMs);
+            }
         }
         TVPAdvanceVirtualTimers();
         TVPUpdateEngineFrame();
@@ -660,7 +728,7 @@ KRKR2_EMBED_API int32_t krkr2_embed_step(
         }
 
         out_result->audio_active = !session->muteAudio && !session->paused;
-        out_result->next_wakeup_ms = kActiveWakeupMs;
+        out_result->next_wakeup_ms = ComputeNextWakeupMs(session);
         return 0;
     } catch(const std::exception &error) {
         WriteError(err_buf, err_cap, error.what());
@@ -812,7 +880,7 @@ KRKR2_EMBED_API bool krkr2_embed_take_frame(
     auto *target = session->Target();
     if(!target || !target->HasPixels())
         return false;
-    out_frame->rgba = target->rgba.data();
+    out_frame->rgba = target->FrameData();
     out_frame->width = target->frameWidth;
     out_frame->height = target->frameHeight;
     out_frame->stride_bytes = target->frameWidth * 4u;

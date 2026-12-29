@@ -269,6 +269,8 @@ extern void TVPRemoveContinuousHandler(tTJSVariantClosure clo);
 // remove callback function added by TVPAddIdleHandler
 
 extern bool TVPProcessContinuousHandlerEventFlag;
+extern bool TVPHasPendingEvents();
+extern bool TVPHasContinuousEventHandlers();
 //---------------------------------------------------------------------------
 
 /*[*/

@@ -103,6 +103,11 @@ extern tTJSNativeClass *TVPCreateNativeClass_Timer();
 // thread. The host calls this once per frame when it replaced the wall clock;
 // the timer thread stays parked, so nothing else advances these timers.
 extern void TVPAdvanceVirtualTimers();
+
+// Returns milliseconds until the next enabled TJS Timer fires relative to
+// TVPGetTickCount(), 0 if any timer is due or has pending events, or -1 if no
+// enabled timers exist.
+extern tjs_int64 TVPGetNextVirtualTimerDelayMs();
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
